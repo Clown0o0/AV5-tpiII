@@ -2,7 +2,7 @@ const { copyFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 
 const raiz = join(__dirname, '..');
-const pastas = ['.', 'servicos/api', 'servicos/profissionais', 'servicos/projetos', 'servicos/notificacoes'];
+const pastas = ['.', 'servicos/api', 'servicos/profissionais', 'servicos/projetos', 'servicos/notificacoes', 'servicos/governanca'];
 
 for (const pasta of pastas) {
   const modelo = join(raiz, pasta, '.env.example');

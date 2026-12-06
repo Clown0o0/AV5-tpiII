@@ -137,3 +137,38 @@ describe('leitorJson', () => {
     }
   });
 });
+
+describe('BarramentoEmMemoria: cabeçalhos', () => {
+  it('entrega os cabeçalhos ao consumidor e ao respondente RPC', async () => {
+    const barramento = new BarramentoEmMemoria();
+    const recebidos: unknown[] = [];
+    await barramento.consumir('fila-cabecalhos', async (_conteudo, cabecalhos) => void recebidos.push(cabecalhos));
+    await barramento.responder('rpc-cabecalhos', async (_pedido, cabecalhos) => cabecalhos);
+    await barramento.publicar('fila-cabecalhos', 1, { traceparent: 'tp' });
+    await barramento.publicar('fila-cabecalhos', 2);
+    await barramento.aguardarEntregas();
+    expect(recebidos).toEqual([{ traceparent: 'tp' }, {}]);
+    expect(await barramento.consultar('rpc-cabecalhos', {}, 100, { 'x-correlation-id': 'c' })).toEqual({ 'x-correlation-id': 'c' });
+    expect(await barramento.consultar('rpc-cabecalhos', {}, 100)).toEqual({});
+  });
+});
+
+describe('BarramentoEmMemoria: difusão', () => {
+  it('entrega a todos os assinantes do canal e guarda as rejeitadas', async () => {
+    const barramento = new BarramentoEmMemoria();
+    const a: unknown[] = [];
+    const b: unknown[] = [];
+    await barramento.publicarDifusao('canal', 'perdida');
+    await barramento.assinarDifusao('canal', async (m) => void a.push(m));
+    await barramento.assinarDifusao('canal', async (m) => {
+      if (m === 2) throw new Error('inválida');
+      b.push(m);
+    });
+    await barramento.publicarDifusao('canal', 1, { x: 'y' });
+    await barramento.publicarDifusao('canal', 2);
+    await barramento.aguardarEntregas();
+    expect(a).toEqual([1, 2]);
+    expect(b).toEqual([1]);
+    expect(barramento.rejeitadas).toEqual([2]);
+  });
+});

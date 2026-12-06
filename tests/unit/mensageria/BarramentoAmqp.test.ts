@@ -251,3 +251,92 @@ describe('BarramentoAmqp (amqplib mockado)', () => {
     expect(await barramento.verificar()).toBe(true);
   });
 });
+
+describe('BarramentoAmqp: cabeçalhos de correlação e traceparent', () => {
+  it('publica e consulta com headers e entrega ao tratador só os cabeçalhos de texto', async () => {
+    const { barramento, canal } = montar();
+    await barramento.conectar();
+    await barramento.publicar('eventos-projetos', { a: 1 }, { traceparent: 'tp', 'x-correlation-id': 'c1' });
+    await barramento.publicar('eventos-projetos', { a: 2 }, {});
+    expect(canal.enviadas[0]?.opcoes).toEqual({ persistent: true, contentType: 'application/json', headers: { traceparent: 'tp', 'x-correlation-id': 'c1' } });
+    expect(canal.enviadas[1]?.opcoes).toEqual({ persistent: true, contentType: 'application/json' });
+
+    const recebidos: unknown[] = [];
+    await barramento.consumir('eventos-recomendacoes', async (_conteudo, cabecalhos) => void recebidos.push(cabecalhos));
+    await barramento.responder('consulta-projetos', async (_pedido, cabecalhos) => cabecalhos);
+    canal.entregar('eventos-recomendacoes', { b: 1 }, { headers: { traceparent: 'tp2', numero: 5 } });
+    canal.entregar('eventos-recomendacoes', { b: 2 }, { headers: undefined });
+    canal.entregar('consulta-projetos', { operacao: 'x' }, { headers: { 'x-correlation-id': 'c2' }, replyTo: 'retorno', correlationId: 'id' });
+    await aguardar();
+    expect(recebidos).toEqual([{ traceparent: 'tp2' }, {}]);
+    expect(canal.enviadas.at(-1)).toMatchObject({ fila: 'retorno', conteudo: { 'x-correlation-id': 'c2' } });
+  });
+});
+
+describe('BarramentoAmqp: difusão (fanout) para todas as instâncias', () => {
+  it('declara exchange fanout durável, fila exclusiva por instância, confirma e descarta inválidas sem reenfileirar', async () => {
+    const { barramento, canal, log } = montar();
+    const trocas: Array<{ troca: string; tipo: string; opcoes: unknown }> = [];
+    const vinculos: Array<[string, string]> = [];
+    const difundidas: Array<{ troca: string; conteudo: unknown; opcoes: Options.Publish }> = [];
+    Object.assign(canal, {
+      assertExchange: jest.fn(async (troca: string, tipo: string, opcoes: unknown) => {
+        trocas.push({ troca, tipo, opcoes });
+        return { exchange: troca };
+      }),
+      bindQueue: jest.fn(async (fila: string, troca: string) => {
+        vinculos.push([fila, troca]);
+        return {};
+      }),
+      publish: jest.fn((troca: string, _chave: string, conteudo: Buffer, opcoes: Options.Publish, confirmar: (erro: unknown) => void) => {
+        difundidas.push({ troca, conteudo: JSON.parse(conteudo.toString('utf8')), opcoes });
+        setImmediate(() => confirmar(canal.falharConfirmacao ? new Error('nack') : null));
+        return true;
+      }),
+    });
+    await expect(barramento.publicarDifusao('governanca.api', {})).rejects.toBeInstanceOf(ErroServicoIndisponivel);
+    await barramento.conectar();
+    const recebidos: unknown[] = [];
+    await barramento.assinarDifusao('governanca.api', async (conteudo) => {
+      if (conteudo === 'invalida') throw new Error('estado inválido');
+      recebidos.push(conteudo);
+    });
+    await barramento.publicarDifusao('governanca.api', { estado: {} }, { traceparent: 'tp' });
+    expect(trocas).toEqual([{ troca: 'governanca.api', tipo: 'fanout', opcoes: { durable: true } }]);
+    const filaDaInstancia = vinculos[0]?.[0] ?? '';
+    expect(vinculos).toEqual([[filaDaInstancia, 'governanca.api']]);
+    expect(canal.declaradas.find((d) => d.fila === filaDaInstancia)?.opcoes).toEqual({ exclusive: true, autoDelete: true, durable: false });
+    expect(difundidas[0]).toEqual({ troca: 'governanca.api', conteudo: { estado: {} }, opcoes: { persistent: true, contentType: 'application/json', headers: { traceparent: 'tp' } } });
+
+    canal.entregar(filaDaInstancia, { ok: 1 });
+    canal.entregar(filaDaInstancia, 'invalida');
+    canal.consumidores.get(filaDaInstancia)?.(null);
+    await aguardar();
+    expect(recebidos).toEqual([{ ok: 1 }]);
+    expect(canal.rejeitadas.map((r) => r.requeue)).toEqual([false]);
+    expect(log.warn).toHaveBeenCalledWith(expect.anything(), 'mensagem de difusão inválida descartada');
+    canal.falharConfirmacao = true;
+    await expect(barramento.publicarDifusao('governanca.api', {})).rejects.toBeInstanceOf(ErroServicoIndisponivel);
+  });
+});
+
+describe('BarramentoAmqp: canais dedicados às consultas RPC', () => {
+  it('abre os canais de consulta na conexão, alterna entre eles e mantém fila de resposta exclusiva e correlationId por pedido', async () => {
+    const canal = new CanalFalso();
+    const conexao = new ConexaoFalsa(canal);
+    const barramento = new BarramentoAmqp({ url: 'amqp://x', logger: logger(), conectar: async () => conexao, canaisDeConsulta: 2 });
+    await barramento.conectar();
+    expect(conexao.createConfirmChannel).toHaveBeenCalledTimes(3);
+    canal.aoEnviar = (fila, conteudo, opcoes) => {
+      if (fila !== 'consulta-projetos' || typeof opcoes.replyTo !== 'string') return;
+      const resposta = canal.entregar(opcoes.replyTo, { eco: conteudo }, { correlationId: opcoes.correlationId });
+      expect(resposta).toBeDefined();
+    };
+    const respostas = await Promise.all([barramento.consultar('consulta-projetos', 1, 500), barramento.consultar('consulta-projetos', 2, 500)]);
+    expect(respostas).toEqual([{ eco: 1 }, { eco: 2 }]);
+    const correlacoes = canal.enviadas.filter((e) => e.fila === 'consulta-projetos').map((e) => e.opcoes.correlationId);
+    expect(new Set(correlacoes).size).toBe(2);
+    canal.emit('error', new Error('x'));
+    await barramento.encerrar();
+  });
+});

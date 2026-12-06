@@ -62,6 +62,22 @@ export class LeitorDeAmbiente {
     return padrao;
   }
 
+  decimal(nome: string, padrao: number, minimo: number, maximo: number): number {
+    const bruto = this.valor(nome);
+    if (bruto === undefined) return padrao;
+    const numero = Number(bruto);
+    if (/^\d+(\.\d+)?$/.test(bruto) && numero >= minimo && numero <= maximo) return numero;
+    this.problemas.push(`${nome}="${bruto}" é inválida: use um número entre ${minimo} e ${maximo} (ponto como separador decimal)`);
+    return padrao;
+  }
+
+  urlOpcional(nome: string): string | undefined {
+    const bruto = this.valor(nome);
+    if (bruto === undefined || /^https?:\/\/[^\s]+$/.test(bruto)) return bruto;
+    this.problemas.push(`${nome}="${bruto}" é inválida: use uma URL http(s)://HOST:PORTA ou deixe vazia`);
+    return undefined;
+  }
+
   opcao<T extends string>(nome: string, opcoes: readonly T[], padrao: T): T {
     const bruto = this.valor(nome);
     if (bruto === undefined) return padrao;
@@ -130,6 +146,30 @@ export function lerConfiguracao(ambiente: Ambiente): Configuracao {
     provedores: lerProvedores(leitor),
     decoradores: leitor.listaDeOpcoes('DECORADORES', NOMES_DECORADORES, PILHA_PADRAO_DE_DECORADORES),
     decoradoresPorProdutor: leitor.mapaDeListasDeOpcoes('DECORADORES_POR_PRODUTOR', NOMES_DECORADORES),
+  };
+  leitor.confirmar();
+  return configuracao;
+}
+
+export const AMOSTRAGEM_PADRAO = 1;
+export const METRICAS_INTERVALO_PADRAO_S = 15;
+export const COMISSAO_PLATAFORMA_PADRAO = 0.05;
+const MILISSEGUNDOS_POR_SEGUNDO = 1000;
+
+export interface ConfiguracaoDeObservabilidade {
+  otlpEndpoint: string | undefined;
+  amostragem: number;
+  metricasIntervaloMs: number;
+  comissaoPlataforma: number;
+}
+
+export function lerConfiguracaoDeObservabilidade(ambiente: Ambiente): ConfiguracaoDeObservabilidade {
+  const leitor = new LeitorDeAmbiente(ambiente);
+  const configuracao: ConfiguracaoDeObservabilidade = {
+    otlpEndpoint: leitor.urlOpcional('OTEL_EXPORTER_OTLP_ENDPOINT'),
+    amostragem: leitor.decimal('OTEL_TRACES_SAMPLER_ARG', AMOSTRAGEM_PADRAO, 0, 1),
+    metricasIntervaloMs: leitor.inteiro('METRICAS_INTERVALO_S', METRICAS_INTERVALO_PADRAO_S, 1, 86400) * MILISSEGUNDOS_POR_SEGUNDO,
+    comissaoPlataforma: leitor.decimal('COMISSAO_PLATAFORMA', COMISSAO_PLATAFORMA_PADRAO, 0, 1),
   };
   leitor.confirmar();
   return configuracao;

@@ -9,6 +9,7 @@ import type { Projeto } from '../../src/domain/entities/Projeto';
 import type { CadastroDeProjetos } from '../../src/domain/ports/CadastroDeProjetos';
 import type { NotificacaoRepository, RegistroDeNotificacao } from '../../src/domain/ports/NotificacaoRepository';
 import { BarramentoEmMemoria } from '../../src/mensageria/BarramentoEmMemoria';
+import type { Observabilidade } from '../../src/observabilidade/Observabilidade';
 import type { RecursoDeBanco } from '../../src/repositories/BancoPrisma';
 import { DATA_REFERENCIA, elencoCompleto } from './fixtures';
 import { InMemoryProfissionalRepository, InMemoryProjetoRepository } from './InMemoryRepositories';
@@ -89,10 +90,12 @@ export interface OpcoesDaMalha {
   elenco?: Profissional[];
   ambiente?: Ambiente;
   timeoutMs?: number;
+  observabilidade?: Partial<Record<'api' | 'profissionais' | 'projetos' | 'notificacoes', Observabilidade>>;
 }
 
 export function montarMalha(opcoes: OpcoesDaMalha = {}): Malha {
   const barramento = new BarramentoEmMemoria();
+  const obs = opcoes.observabilidade;
   const criarBarramento = (): BarramentoEmMemoria => barramento;
   const bancos = { api: new BancoEmMemoria(), profissionais: new BancoEmMemoria(), projetos: new BancoEmMemoria(), notificacoes: new BancoEmMemoria() };
   const cadastroDeProfissionais = new InMemoryProfissionalRepository(opcoes.elenco ?? elencoCompleto());
@@ -115,10 +118,30 @@ export function montarMalha(opcoes: OpcoesDaMalha = {}): Malha {
     logger: false,
     relogio: () => DATA_REFERENCIA,
     retentativas: SEM_ESPERA,
+    ...(obs?.api ? { observabilidade: obs.api } : {}),
   });
-  const profissionais = comporProfissionais({ banco: bancos.profissionais, cadastro: cadastroDeProfissionais, provedor: 'interno', criarBarramento, retentativas: SEM_ESPERA });
-  const projetos = comporProjetos({ banco: bancos.projetos, criarCadastro: () => cadastroDeProjetos, criarBarramento, retentativas: SEM_ESPERA });
-  const notificador = comporNotificacoes({ banco: bancos.notificacoes, notificacoes, criarBarramento, retentativas: SEM_ESPERA });
+  const profissionais = comporProfissionais({
+    banco: bancos.profissionais,
+    cadastro: cadastroDeProfissionais,
+    provedor: 'interno',
+    criarBarramento,
+    retentativas: SEM_ESPERA,
+    ...(obs?.profissionais ? { observabilidade: obs.profissionais } : {}),
+  });
+  const projetos = comporProjetos({
+    banco: bancos.projetos,
+    criarCadastro: () => cadastroDeProjetos,
+    criarBarramento,
+    retentativas: SEM_ESPERA,
+    ...(obs?.projetos ? { observabilidade: obs.projetos } : {}),
+  });
+  const notificador = comporNotificacoes({
+    banco: bancos.notificacoes,
+    notificacoes,
+    criarBarramento,
+    retentativas: SEM_ESPERA,
+    ...(obs?.notificacoes ? { observabilidade: obs.notificacoes } : {}),
+  });
   return {
     barramento,
     bancos,

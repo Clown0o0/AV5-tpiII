@@ -18,3 +18,14 @@ export const OPERACOES_PROJETOS = {
   BUSCAR: 'buscar',
   FINALIZAR: 'finalizar',
 } as const;
+
+export const CANAIS_DE_GOVERNANCA = {
+  api: 'governanca.api',
+  profissionais: 'governanca.profissionais',
+  projetos: 'governanca.projetos',
+  notificacoes: 'governanca.notificacoes',
+} as const;
+
+export type ServicoGovernado = keyof typeof CANAIS_DE_GOVERNANCA;
+
+export const SERVICOS_GOVERNADOS: readonly ServicoGovernado[] = ['api', 'profissionais', 'projetos', 'notificacoes'];

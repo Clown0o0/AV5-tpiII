@@ -1,8 +1,15 @@
 name: cinebridge
 
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 x-banco: &banco
   image: postgres:15-alpine
   restart: unless-stopped
+  logging: *logs
   networks:
     - cinebridge-net
   environment: &credenciais
@@ -16,6 +23,7 @@ x-saude-banco: &saude-banco
 
 x-servico: &servico
   restart: unless-stopped
+  logging: *logs
   networks:
     - cinebridge-net
 
@@ -31,6 +39,7 @@ services:
     container_name: cinebridge-mq
     hostname: cinebridge-mq
     restart: unless-stopped
+    logging: *logs
     networks:
       - cinebridge-net
     ports:
@@ -106,8 +115,11 @@ services:
     build:
       context: .
       dockerfile: servicos/profissionais/Dockerfile
-    image: cinebridge/profissionais:atv4
+    image: cinebridge/profissionais:atv5
     container_name: cinebridge-profissionais
+    labels:
+      cinebridge.escalavel: "true"
+      cinebridge.servico: profissionais
     env_file: servicos/profissionais/.env
     ports:
       - "${PROFISSIONAIS_PORT:-3001}:3001"
@@ -125,8 +137,11 @@ services:
     build:
       context: .
       dockerfile: servicos/projetos/Dockerfile
-    image: cinebridge/projetos:atv4
+    image: cinebridge/projetos:atv5
     container_name: cinebridge-projetos
+    labels:
+      cinebridge.escalavel: "true"
+      cinebridge.servico: projetos
     env_file: servicos/projetos/.env
     ports:
       - "${PROJETOS_PORT:-3002}:3002"
@@ -144,8 +159,11 @@ services:
     build:
       context: .
       dockerfile: servicos/notificacoes/Dockerfile
-    image: cinebridge/notificacoes:atv4
+    image: cinebridge/notificacoes:atv5
     container_name: cinebridge-notificacoes
+    labels:
+      cinebridge.escalavel: "true"
+      cinebridge.servico: notificacoes
     env_file: servicos/notificacoes/.env
     ports:
       - "${NOTIFICACOES_PORT:-3003}:3003"
@@ -163,8 +181,11 @@ services:
     build:
       context: .
       dockerfile: servicos/api/Dockerfile
-    image: cinebridge/api:atv4
+    image: cinebridge/api:atv5
     container_name: cinebridge-api
+    labels:
+      cinebridge.escalavel: "true"
+      cinebridge.servico: api
     env_file: servicos/api/.env
     ports:
       - "${API_PORT:-3000}:3000"
@@ -183,6 +204,125 @@ services:
       <<: *saude-servico
       test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
 
+  prometheus:
+    <<: *servico
+    image: prom/prometheus:v3.16.0
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observabilidade/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-dados:/prometheus
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  loki:
+    <<: *servico
+    image: grafana/loki:3.7.11
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki.yml"]
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./observabilidade/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-dados:/loki
+
+  alloy:
+    <<: *servico
+    image: grafana/alloy:v1.22.0
+    container_name: alloy
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
+    volumes:
+      - ./observabilidade/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-dados:/var/lib/alloy/data
+    depends_on:
+      loki:
+        condition: service_started
+
+  jaeger:
+    <<: *servico
+    image: jaegertracing/jaeger:2.20.0
+    container_name: jaeger
+    command: ["--config", "/etc/jaeger/jaeger.yml"]
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+    volumes:
+      - ./observabilidade/jaeger/jaeger.yml:/etc/jaeger/jaeger.yml:ro
+      - jaeger-dados:/tmp
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:13133/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  grafana:
+    <<: *servico
+    image: grafana/grafana:13.3.2
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USUARIO:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_SENHA:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/saude-operacional.json
+    ports:
+      - "${GRAFANA_PORT:-3030}:3000"
+    volumes:
+      - ./observabilidade/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observabilidade/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-dados:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      jaeger:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  cinebridge-governanca:
+    <<: *servico
+    build:
+      context: .
+      dockerfile: servicos/governanca/Dockerfile
+    image: cinebridge/governanca:atv5
+    container_name: cinebridge-governanca
+    labels:
+      cinebridge.servico: governanca
+    env_file: servicos/governanca/.env
+    ports:
+      - "${GOVERNANCA_PORT:-3004}:3004"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      cinebridge-api:
+        condition: service_healthy
+    healthcheck:
+      <<: *saude-servico
+      test: ["CMD", "curl", "-f", "http://localhost:3004/health"]
+
 networks:
   cinebridge-net:
     name: cinebridge-net
@@ -194,3 +334,8 @@ volumes:
   projetos-dados:
   recomendacoes-dados:
   notificacoes-dados:
+  prometheus-dados:
+  loki-dados:
+  jaeger-dados:
+  grafana-dados:
+  alloy-dados:

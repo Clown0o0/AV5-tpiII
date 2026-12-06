@@ -1,0 +1,44 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: cinebridge-api
+    dns_sd_configs:
+      - names: [cinebridge-api]
+        type: A
+        port: 3000
+        refresh_interval: 10s
+
+  - job_name: cinebridge-profissionais
+    dns_sd_configs:
+      - names: [cinebridge-profissionais]
+        type: A
+        port: 3001
+        refresh_interval: 10s
+
+  - job_name: cinebridge-projetos
+    dns_sd_configs:
+      - names: [cinebridge-projetos]
+        type: A
+        port: 3002
+        refresh_interval: 10s
+
+  - job_name: cinebridge-notificacoes
+    dns_sd_configs:
+      - names: [cinebridge-notificacoes]
+        type: A
+        port: 3003
+        refresh_interval: 10s
+
+  - job_name: cinebridge-governanca
+    dns_sd_configs:
+      - names: [cinebridge-governanca]
+        type: A
+        port: 3004
+        refresh_interval: 10s
+
+  - job_name: rabbitmq
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: [cinebridge-mq:15692]

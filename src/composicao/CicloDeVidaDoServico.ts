@@ -6,7 +6,7 @@ import type { RecursoDeBanco } from '../repositories/BancoPrisma';
 export interface DependenciasDoCiclo {
   readonly nome: string;
   readonly app: FastifyInstance;
-  readonly banco: RecursoDeBanco;
+  readonly banco?: RecursoDeBanco;
   readonly barramento: BarramentoDeMensagens;
   readonly aoIniciar: () => Promise<void>;
   readonly aoEncerrar?: () => Promise<void>;
@@ -29,7 +29,8 @@ export class CicloDeVidaDoServico {
   }
 
   async iniciar(): Promise<void> {
-    await this.conectar('banco', () => this.deps.banco.conectar());
+    const { banco } = this.deps;
+    if (banco) await this.conectar('banco', () => banco.conectar());
     await this.conectar('rabbitmq', () => this.deps.barramento.conectar());
     await this.deps.aoIniciar();
     this.deps.app.log.info({ servico: this.deps.nome }, 'serviço iniciado');
@@ -39,7 +40,7 @@ export class CicloDeVidaDoServico {
     await this.deps.app.close();
     await this.deps.aoEncerrar?.();
     await this.deps.barramento.encerrar();
-    await this.deps.banco.desconectar();
+    await this.deps.banco?.desconectar();
   }
 
   private conectar(recurso: string, acao: () => Promise<void>): Promise<void> {

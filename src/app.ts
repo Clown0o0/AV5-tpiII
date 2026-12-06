@@ -1,4 +1,4 @@
-import Fastify, {
+import {
   type FastifyBaseLogger,
   type FastifyError,
   type FastifyInstance,
@@ -7,6 +7,8 @@ import Fastify, {
   type FastifyServerOptions,
 } from 'fastify';
 import { ErroDominio } from './domain/errors';
+import { criarFastify } from './observabilidade/criarFastify';
+import type { Observabilidade } from './observabilidade/Observabilidade';
 import { arquivosRoutes } from './routes/arquivos.routes';
 import { pagamentosRoutes } from './routes/pagamentos.routes';
 import { profissionaisRoutes } from './routes/profissionais.routes';
@@ -19,12 +21,13 @@ export interface OpcoesApp {
   logger?: FastifyServerOptions['logger'];
   montarServico: (loggerDoFastify: FastifyBaseLogger) => SistemaRecomendacao;
   saude?: FonteDeSaude;
+  observabilidade?: Observabilidade;
 }
 
 const STATUS_REQUISICAO_INVALIDA = 400;
 
 export function construirApp(opcoes: OpcoesApp): FastifyInstance {
-  const app = Fastify({ logger: opcoes.logger ?? false, frameworkErrors: tratarErro });
+  const app = criarFastify(opcoes.observabilidade, opcoes.logger, { frameworkErrors: tratarErro });
   const service = opcoes.montarServico(app.log);
   app.setErrorHandler<FastifyError>(tratarErro);
   app.setNotFoundHandler(rotaInexistente);

@@ -1,15 +1,22 @@
-import type { BarramentoDeMensagens, TratadorDeConsulta, TratadorDeMensagem } from '../domain/ports/BarramentoDeMensagens';
+import type { BarramentoDeDifusao } from '../domain/ports/BarramentoDeDifusao';
+import type { BarramentoDeMensagens, CabecalhosDeMensagem, TratadorDeConsulta, TratadorDeMensagem } from '../domain/ports/BarramentoDeMensagens';
 import { ErroServicoIndisponivel } from './ErroServicoIndisponivel';
 
+interface MensagemEmMemoria {
+  readonly conteudo: string;
+  readonly cabecalhos: CabecalhosDeMensagem;
+}
+
 interface FilaEmMemoria {
-  readonly mensagens: string[];
+  readonly mensagens: MensagemEmMemoria[];
   readonly consumidores: TratadorDeMensagem[];
   proximo: number;
 }
 
-export class BarramentoEmMemoria implements BarramentoDeMensagens {
+export class BarramentoEmMemoria implements BarramentoDeMensagens, BarramentoDeDifusao {
   private readonly filas = new Map<string, FilaEmMemoria>();
   private readonly respondentes = new Map<string, TratadorDeConsulta>();
+  private readonly assinantes = new Map<string, TratadorDeMensagem[]>();
   private readonly entregas = new Set<Promise<void>>();
   private readonly _rejeitadas: unknown[] = [];
   private disponivel = true;
@@ -39,10 +46,21 @@ export class BarramentoEmMemoria implements BarramentoDeMensagens {
     this.restaurar();
   }
 
-  async publicar(fila: string, conteudo: unknown): Promise<void> {
+  async publicar(fila: string, conteudo: unknown, cabecalhos: CabecalhosDeMensagem = {}): Promise<void> {
     this.exigirDisponivel();
-    this.fila(fila).mensagens.push(JSON.stringify(conteudo));
+    this.fila(fila).mensagens.push({ conteudo: JSON.stringify(conteudo), cabecalhos: { ...cabecalhos } });
     this.despachar(fila);
+  }
+
+  async publicarDifusao(canal: string, conteudo: unknown, cabecalhos: CabecalhosDeMensagem = {}): Promise<void> {
+    this.exigirDisponivel();
+    const mensagem: MensagemEmMemoria = { conteudo: JSON.stringify(conteudo), cabecalhos: { ...cabecalhos } };
+    for (const assinante of this.assinantes.get(canal) ?? []) this.entregar(assinante, mensagem);
+  }
+
+  async assinarDifusao(canal: string, tratador: TratadorDeMensagem): Promise<void> {
+    this.exigirDisponivel();
+    this.assinantes.set(canal, [...(this.assinantes.get(canal) ?? []), tratador]);
   }
 
   async consumir(fila: string, tratador: TratadorDeMensagem): Promise<void> {
@@ -56,14 +74,14 @@ export class BarramentoEmMemoria implements BarramentoDeMensagens {
     this.respondentes.set(fila, tratador);
   }
 
-  async consultar(fila: string, pedido: unknown, timeoutMs: number): Promise<unknown> {
+  async consultar(fila: string, pedido: unknown, timeoutMs: number, cabecalhos: CabecalhosDeMensagem = {}): Promise<unknown> {
     this.exigirDisponivel();
     const respondente = this.respondentes.get(fila);
     let temporizador: NodeJS.Timeout | undefined;
     const limite = new Promise<never>((_, rejeitar) => {
       temporizador = setTimeout(() => rejeitar(new ErroServicoIndisponivel(`Sem resposta de ${fila} em ${timeoutMs}ms`)), timeoutMs);
     });
-    const resposta = respondente ? respondente(copiar(pedido)).then(copiar) : limite;
+    const resposta = respondente ? respondente(copiar(pedido), { ...cabecalhos }).then(copiar) : limite;
     return Promise.race([resposta, limite]).finally(() => clearTimeout(temporizador));
   }
 
@@ -97,10 +115,10 @@ export class BarramentoEmMemoria implements BarramentoDeMensagens {
     }
   }
 
-  private entregar(consumidor: TratadorDeMensagem, mensagem: string): void {
-    const conteudo: unknown = JSON.parse(mensagem);
+  private entregar(consumidor: TratadorDeMensagem, mensagem: MensagemEmMemoria): void {
+    const conteudo: unknown = JSON.parse(mensagem.conteudo);
     const entrega = new Promise<void>((resolve) => setImmediate(resolve))
-      .then(() => consumidor(conteudo))
+      .then(() => consumidor(conteudo, mensagem.cabecalhos))
       .catch(() => {
         this._rejeitadas.push(conteudo);
       })

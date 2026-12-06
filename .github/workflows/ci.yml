@@ -25,18 +25,31 @@ jobs:
 
   docker:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm run preparar
-      - run: docker compose up -d --build --wait --wait-timeout 300
+      - run: docker compose up -d --build --wait --wait-timeout 600
       - run: |
-          for porta in 3000 3001 3002 3003; do
+          for porta in 3000 3001 3002 3003 3004; do
             curl -fsS "http://localhost:$porta/health"
             echo
+            curl -fsS "http://localhost:$porta/metrics" | grep -q '^cinebridge_http_requisicoes_total'
           done
+      - run: |
+          for tentativa in $(seq 1 30); do
+            total=$(curl -fsS http://localhost:9090/api/v1/targets | jq '[.data.activeTargets[]] | length')
+            ativos=$(curl -fsS http://localhost:9090/api/v1/targets | jq '[.data.activeTargets[] | select(.health == "up")] | length')
+            echo "targets up: $ativos/$total"
+            if [ "$total" -ge 6 ] && [ "$ativos" -eq "$total" ]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - run: curl -fsS http://localhost:3030/api/health
+      - run: curl -fsS http://localhost:16686/ > /dev/null
       - if: failure()
         run: docker compose logs --no-color --tail 100
       - if: always()

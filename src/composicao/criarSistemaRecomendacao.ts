@@ -20,6 +20,7 @@ import { LIMIARES_PADRAO, PoliticaDeReavaliacao, type LimiaresReavaliacao } from
 import { PublicadorDeEventosDeRecomendacao } from '../services/PublicadorDeEventosDeRecomendacao';
 import { SistemaRecomendacao } from '../services/SistemaRecomendacao';
 import type { OpcoesCache } from '../strategies/decoradores/CacheDecorator';
+import type { CriadorDeDecorador } from '../strategies/decoradores/MontadorDePilhaDeDecoradores';
 import { PoliticaDeDecoradores } from '../strategies/decoradores/PoliticaDeDecoradores';
 import type { RegistroDeAuditoria } from '../strategies/decoradores/RegistroDeAuditoria';
 import { RegistroDeAuditoriaEmMemoria } from '../strategies/decoradores/RegistroDeAuditoriaEmMemoria';
@@ -53,9 +54,11 @@ export interface OpcoesSistemaRecomendacao {
   politicaDeDecoradores?: PoliticaDeDecoradores;
   registroDeAuditoria?: RegistroDeAuditoria;
   opcoesCache?: Partial<OpcoesCache>;
+  envolverEstrategia?: CriadorDeDecorador;
+  nivelDeCompressao?: () => number;
 }
 
-type OpcoesOpcionais = 'profissionais' | 'limiares' | 'opcoesFonte' | 'provedores' | 'adaptadores' | 'politicaDeDecoradores' | 'registroDeAuditoria' | 'opcoesCache';
+type OpcoesOpcionais = 'profissionais' | 'limiares' | 'opcoesFonte' | 'provedores' | 'adaptadores' | 'politicaDeDecoradores' | 'registroDeAuditoria' | 'opcoesCache' | 'envolverEstrategia' | 'nivelDeCompressao';
 
 type OpcoesCompletas = Required<Omit<OpcoesSistemaRecomendacao, OpcoesOpcionais>> &
   Pick<OpcoesSistemaRecomendacao, 'opcoesFonte'> & {
@@ -82,6 +85,8 @@ function completarComPadroes(opcoes: OpcoesSistemaRecomendacao): OpcoesCompletas
       politica: opcoes.politicaDeDecoradores ?? new PoliticaDeDecoradores(),
       registroDeAuditoria: opcoes.registroDeAuditoria ?? new RegistroDeAuditoriaEmMemoria(),
       ...(opcoes.opcoesCache ? { opcoesCache: opcoes.opcoesCache } : {}),
+      ...(opcoes.envolverEstrategia ? { envolverEstrategia: opcoes.envolverEstrategia } : {}),
+      ...(opcoes.nivelDeCompressao ? { nivelDeCompressao: opcoes.nivelDeCompressao } : {}),
     },
   };
 }
